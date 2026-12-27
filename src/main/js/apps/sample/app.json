@@ -257,7 +257,8 @@
                     "timeSliderToggleTool": {
                         "ruleSuccessProperty": "active",
                         "layerVisible": [
-                            "v1_time_window"
+                            "v1_time_window",
+                            "v2_instant"
                         ]
                     }
                 }

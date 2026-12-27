@@ -41,6 +41,7 @@ export default class TimeSliderWidgetFactory {
             startDateLabel: i18n?.startDateLabel,
             endDateLabel: i18n?.endDateLabel
         });
+        controller.setWidgetContainer(timeSliderContainer);
 
         return createDijit(timeSliderContainer);
     }

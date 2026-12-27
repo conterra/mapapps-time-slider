@@ -51,6 +51,13 @@ class TimeSliderWidgetContainer extends Widget {
         this.endDateLabel = properties.endDateLabel ?? "End date";
     }
 
+    public setShowDatepickers(enabled: boolean): void {
+        if (this.showDatepickers !== enabled) {
+            this.showDatepickers = enabled;
+            this.scheduleRender();
+        }
+    }
+
     render(): tsx.JSX.Element {
         return (
             tsx("div", { class: CSS.base }, [
@@ -65,7 +72,8 @@ class TimeSliderWidgetContainer extends Widget {
                 // needs that container to exist.
                 this.showDatepickers ? tsx("div", {
                     key: "datepickers-host",
-                    afterCreate: this.attachDatepickers.bind(this)
+                    afterCreate: this.attachDatepickers.bind(this),
+                    afterRemoved: this.detachDatepickers.bind(this)
                 }) : null
             ])
         );
@@ -89,8 +97,13 @@ class TimeSliderWidgetContainer extends Widget {
         this._datepickersVm = vm;
     }
 
-    destroy(): void {
+    private detachDatepickers(): void {
         this._datepickersVm?.$destroy();
+        this._datepickersVm = undefined;
+    }
+
+    destroy(): void {
+        this.detachDatepickers();
         super.destroy();
     }
 }

@@ -59,6 +59,35 @@ The Time Slider bundle allows the user to change the time extent of the map or s
 }
 ```
 
+#### Activate the map Time Slider when a layer is visible
+
+Add `toolrules` to `allowedBundles` and configure the toggle tool under `bundles`:
+
+```json
+{
+    "toolrules": {
+        "ToolRuleManager": {
+            "_rules": {
+                "timeSliderToggleTool": {
+                    "ruleSuccessProperty": "active",
+                    "layerVisible": ["v1_time_window", "v2_instant"]
+                }
+            }
+        }
+    }
+}
+```
+
+The first visible layer in the list with a `timeSlider` configuration supplies the settings
+for one shared map slider. In the sample app, enable both hurricane layers to use the 2005
+time window. Hide `v1_time_window` to switch to the 2000 instants without reopening the slider.
+If no visible layer in the rule has a configuration, the slider uses `dn_timeslider.Config`.
+
+With `"ruleSuccessProperty": "visibility"`, the rule shows the tool and the same selection
+applies when you open it. A tool without either rule continues to use the global settings.
+The slider still changes the map's time extent and updates layers that use view time.
+Use the TOC action to control an individual layer independently.
+
 #### Sample configuration for layer Time Slider
 ```json
 "map-init": {

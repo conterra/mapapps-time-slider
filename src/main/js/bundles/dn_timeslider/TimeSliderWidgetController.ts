@@ -15,20 +15,34 @@
 ///
 
 import { InjectedReference } from "apprt-core/InjectedReference";
+import type { ConfigAdminService } from "apprt/api";
+import { watch } from "@arcgis/core/core/reactiveUtils";
 import TimeSlider from "@arcgis/core/widgets/TimeSlider";
+import TimeSliderViewModel from "@arcgis/core/widgets/TimeSlider/TimeSliderViewModel";
 import TimeExtent from "@arcgis/core/TimeExtent";
 import moment from "moment";
 
 import { MapWidgetModel } from "map-widget/api";
+import type { ExtendedLayer } from "../../types/ExtendedLayer";
 import { TimesliderProperties } from "../../types/TimesliderProperties";
+import type TimeSliderWidgetContainer from "./TimeSliderWidgetContainer";
+
+type SliderConfig = Record<string, any>;
+type ToolRule = { ruleSuccessProperty?: string, layerVisible?: string[] };
 
 export default class TimeSliderWidgetController {
 
-    private _properties: InjectedReference<Record<string, any>>;
+    private _properties: InjectedReference<SliderConfig>;
+    private _configAdmin: InjectedReference<ConfigAdminService>;
+    private toolActive = false;
+    private layerWatcher?: ReturnType<typeof watch>;
+    private activeProperties?: SliderConfig;
+    private container?: TimeSliderWidgetContainer;
     private timeSliderWidget: any = undefined;
     private initialTimeExtent: any = undefined;
+    private initialLayerTimeExtents = new Map<ExtendedLayer, ExtendedLayer["timeExtent"]>();
     private labelFormatFunction: any = undefined;
-    private timeExtentWatcher: any = undefined;
+    private timeExtentWatcher?: ReturnType<typeof watch>;
     private _mapWidgetModel: InjectedReference<MapWidgetModel>;
 
     public activate(): void {
@@ -46,42 +60,110 @@ export default class TimeSliderWidgetController {
     }
 
     public isShowDatepickersEnabled(): boolean {
-        return !!this._properties?.showDatepickers;
+        return !!(this.activeProperties ?? this._properties)?.showDatepickers;
+    }
+
+    public setWidgetContainer(container: TimeSliderWidgetContainer): void {
+        this.container = container;
     }
 
     public deactivate(): void {
-        this.resetTimeExtent();
+        if (this.toolActive) {
+            this.onToolDeactivated();
+        } else {
+            this.resetTimeExtent();
+        }
         this.destroyWidget();
     }
 
-    public onToolActivated(): void {
-        this.getView().then(async (view: __esri.View) => {
-            if (!this.timeSliderWidget) {
-                await this.waitForTimeSliderWidget();
-            }
+    public async onToolActivated(): Promise<void> {
+        this.toolActive = true;
+        if (!this.timeSliderWidget) {
+            // The tool rule can fire before the map widget factory runs.
+            return;
+        }
+        const view = await this.getView();
+        if (!this.toolActive) {
+            return;
+        }
 
-            const configuredTimeExtent = this.getTimeExtentFromConfig(this._properties, "timeExtent");
-            if (configuredTimeExtent) {
-                this.timeSliderWidget.timeExtent = configuredTimeExtent;
-            }
+        this.layerWatcher?.remove();
+        const config = this._configAdmin?.getConfiguration("toolrules-ToolRuleManager");
+        const rules = config?.properties?._rules as Record<string, ToolRule> | undefined;
+        const rule = rules?.timeSliderToggleTool;
+        const ids = rule?.layerVisible;
+        const automatic = rule?.ruleSuccessProperty === "active" || rule?.ruleSuccessProperty === "visibility";
+        if (automatic && Array.isArray(ids) && ids.length) {
+            this.layerWatcher = watch(
+                () => this.getVisibleConfig(ids),
+                properties => this.applyConfig(view, properties),
+                { initial: true }
+            );
+        } else {
+            this.applyConfig(view, this._properties!);
+        }
+    }
 
-            if (this.timeSliderWidget.timeExtent) {
-                view.timeExtent = this.timeSliderWidget.timeExtent;
-                this.changeAllLayerTimeExtents(view.timeExtent);
+    private getVisibleConfig(ids: string[]): SliderConfig {
+        for (const id of ids) {
+            const result = this._mapWidgetModel!.findLayerInMap(id);
+            const layer = result.type === "sublayer" ? result.sublayer : result.layer;
+            if (layer && "timeSlider" in layer && layer.timeSlider && this.isVisible(layer)) {
+                return layer.timeSlider as SliderConfig;
             }
-            if (this._properties.playOnStartup) {
-                this.timeSliderWidget.play();
+        }
+        return this._properties!;
+    }
+
+    private isVisible(layer: __esri.Layer | __esri.Sublayer): boolean {
+        const parent = layer.parent;
+        return layer.visible && (!parent || !("visible" in parent) || this.isVisible(parent));
+    }
+
+    private applyConfig(view: __esri.View, properties: SliderConfig): void {
+        const widget = this.timeSliderWidget;
+        this.timeExtentWatcher?.remove();
+        widget.stop();
+        if (properties !== this.activeProperties) {
+            // A fresh view model resets omitted settings when switching between layers.
+            const settings = this.getTimeSliderProperties(properties);
+            const previous = widget.viewModel;
+            widget.viewModel = new TimeSliderViewModel(settings);
+            previous.destroy();
+            widget.labelFormatFunction = settings.labelFormatFunction;
+            widget.timeVisible = !!settings.timeVisible;
+            this.activeProperties = properties;
+            this.container?.setShowDatepickers(this.isShowDatepickersEnabled());
+        } else {
+            const timeExtent = this.getTimeExtentFromConfig(properties, "timeExtent");
+            if (timeExtent) {
+                widget.timeExtent = timeExtent;
             }
-            this.timeExtentWatcher = this.timeSliderWidget.watch("timeExtent", (value: __esri.TimeExtent) => {
-                view.timeExtent = value;
-                this.changeAllLayerTimeExtents(value);
-            });
-        });
+        }
+
+        const updateExtent = (value: __esri.TimeExtent) => {
+            view.timeExtent = value;
+            this.changeAllLayerTimeExtents(value);
+        };
+        if (widget.timeExtent) {
+            updateExtent(widget.timeExtent);
+        } else {
+            view.timeExtent = this.initialTimeExtent;
+            this.resetAllLayerTimeExtents();
+        }
+        this.timeExtentWatcher = watch(() => widget.timeExtent, updateExtent);
+        if (properties.playOnStartup) {
+            widget.play();
+        }
     }
 
     public onToolDeactivated(): void {
-        this.timeSliderWidget.stop();
-        this.timeExtentWatcher.remove();
+        this.toolActive = false;
+        this.layerWatcher?.remove();
+        this.layerWatcher = undefined;
+        this.timeExtentWatcher?.remove();
+        this.timeExtentWatcher = undefined;
+        this.timeSliderWidget?.stop();
         this.resetAllLayerTimeExtents();
         this.resetTimeExtent();
     }
@@ -89,15 +171,21 @@ export default class TimeSliderWidgetController {
     public getWidget(properties?: InjectedReference<Record<string, any>>): TimeSlider {
         const timeSliderProperties = this.getTimeSliderProperties(properties || this._properties);
         const timeSliderWidget = new TimeSlider(timeSliderProperties);
-        if (!this.timeSliderWidget) {
+        if (!properties) {
             this.timeSliderWidget = timeSliderWidget;
+            this.activeProperties = this._properties;
+            if (this.toolActive) {
+                void this.onToolActivated();
+            }
         }
         return timeSliderWidget;
     }
 
     private destroyWidget(): void {
-        this.timeSliderWidget.destroy();
+        this.timeSliderWidget?.destroy();
         this.timeSliderWidget = undefined;
+        this.activeProperties = undefined;
+        this.container = undefined;
     }
 
     public getTimeSliderProperties(properties: InjectedReference<Record<string, any>>): TimesliderProperties {
@@ -296,28 +384,28 @@ export default class TimeSliderWidgetController {
     }
 
     private changeAllLayerTimeExtents(timeExtent: __esri.TimeExtent) {
-        const mapWidgetModel = this._mapWidgetModel;
-        const map = mapWidgetModel.map;
-        const layers = map.layers;
-        const flattenLayers = this.getFlattenLayers(layers);
-        flattenLayers.forEach((layer) => {
-            if (layer.useViewTime) {
-                if (layer.timeExtent && !layer._initialTimeExtent) {
-                    layer._initialTimeExtent = layer.timeExtent;
-                }
-                layer.timeExtent = timeExtent;
+        this.getViewTimeLayers().forEach((layer) => {
+            // An initially empty extent must stay empty after multiple rule matches.
+            if (!this.initialLayerTimeExtents.has(layer)) {
+                this.initialLayerTimeExtents.set(layer, layer.timeExtent);
             }
+            layer.timeExtent = timeExtent;
         });
     }
 
     private resetAllLayerTimeExtents() {
-        const mapWidgetModel = this._mapWidgetModel;
-        const map = mapWidgetModel.map;
-        const layers = map.layers;
-        const flattenLayers = this.getFlattenLayers(layers);
-        flattenLayers.forEach((layer) => {
-            layer.timeExtent = layer._initialTimeExtent;
+        this.initialLayerTimeExtents.forEach((extent, layer) => {
+            if (layer.useViewTime && !layer.destroyed) {
+                layer.timeExtent = extent;
+            }
         });
+        this.initialLayerTimeExtents.clear();
+    }
+
+    private getViewTimeLayers() {
+        return this.getFlattenLayers(this._mapWidgetModel!.map.layers).filter(
+            (layer): layer is ExtendedLayer => "useViewTime" in layer && !!layer.useViewTime
+        );
     }
 
     private getFlattenLayers(layers: __esri.Collection<__esri.Layer>) {
@@ -341,21 +429,6 @@ export default class TimeSliderWidgetController {
     private resetTimeExtent(): void {
         this.getView().then((view: __esri.View) => {
             view.timeExtent = this.initialTimeExtent;
-        });
-    }
-
-    private waitForTimeSliderWidget(): Promise<void> {
-        return new Promise((resolve) => {
-            if (this.timeSliderWidget) {
-                resolve();
-            } else {
-                const interval = setInterval(() => {
-                    if (this.timeSliderWidget) {
-                        clearInterval(interval);
-                        resolve();
-                    }
-                }, 1000);
-            }
         });
     }
 }
