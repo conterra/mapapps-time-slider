@@ -165,6 +165,8 @@
             this.timeExtentHandle?.remove();
             this.fullTimeExtentHandle?.remove();
             this.extentIconsObserver?.disconnect();
+            const container = this.timeSlider?.container as HTMLElement | undefined;
+            container?.querySelectorAll(`.${ICON_CLASS}`).forEach(icon => icon.remove());
         },
         methods: {
             setupExtentIcons(): void {
